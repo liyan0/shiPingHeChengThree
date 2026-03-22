@@ -8253,6 +8253,9 @@ class HomePage(QWidget):
         self.new_extract_file_input.setPlaceholderText("选择txt或excel文件...")
         self.new_extract_file_input.setFont(QFont("Microsoft YaHei", 9))
         self.new_extract_file_input.setReadOnly(True)
+        # 读取上次使用的路径（默认路径已在config字段默认值中设置）
+        if self.config.last_extract_file_path:
+            self.new_extract_file_input.setText(self.config.last_extract_file_path)
         file_layout.addWidget(self.new_extract_file_input)
 
         select_file_btn = QPushButton("选择文件")
@@ -8356,6 +8359,22 @@ class HomePage(QWidget):
         label.setStyleSheet("color: #333333; border: none;")
         layout.addWidget(label)
 
+        # 进度条
+        self.new_extract_progress_bar = QProgressBar()
+        self.new_extract_progress_bar.setMinimum(0)
+        self.new_extract_progress_bar.setMaximum(100)
+        self.new_extract_progress_bar.setValue(0)
+        self.new_extract_progress_bar.setFormat("已完成：0/0  失败：0")
+        self.new_extract_progress_bar.setFont(QFont("Microsoft YaHei", 9))
+        self.new_extract_progress_bar.setFixedHeight(20)
+        layout.addWidget(self.new_extract_progress_bar)
+
+        # 当前任务标签
+        self.new_extract_current_label = QLabel("")
+        self.new_extract_current_label.setFont(QFont("Microsoft YaHei", 9))
+        self.new_extract_current_label.setStyleSheet("color: #555555; border: none;")
+        layout.addWidget(self.new_extract_current_label)
+
         self.new_extract_log = QTextEdit()
         self.new_extract_log.setReadOnly(True)
         self.new_extract_log.setFont(QFont("Consolas", 9))
@@ -8366,14 +8385,21 @@ class HomePage(QWidget):
     def _on_new_extract_select_file(self):
         """Select file with URLs"""
         from PyQt5.QtWidgets import QFileDialog
+        # 打开时从上次路径的目录开始
+        start_dir = ""
+        current = self.new_extract_file_input.text().strip()
+        if current and os.path.exists(os.path.dirname(current)):
+            start_dir = os.path.dirname(current)
         file_path, _ = QFileDialog.getOpenFileName(
             self,
             "选择文件",
-            "",
+            start_dir,
             "文本文件 (*.txt);;Excel文件 (*.xlsx *.xls);;所有文件 (*.*)"
         )
         if file_path:
             self.new_extract_file_input.setText(file_path)
+            self.config.last_extract_file_path = file_path
+            self.config.save()
 
     def _on_new_extract_start(self):
         """Start extraction"""
@@ -8391,6 +8417,12 @@ class HomePage(QWidget):
 
         self.new_extract_start_btn.setEnabled(False)
         self.new_extract_log.clear()
+        self._new_extract_success_count = 0
+        self._new_extract_failed_count = 0
+        self.new_extract_progress_bar.setMaximum(100)
+        self.new_extract_progress_bar.setValue(0)
+        self.new_extract_progress_bar.setFormat("已完成：0/0  失败：0")
+        self.new_extract_current_label.setText("正在启动...")
         self._new_extract_log("开始提取文案...")
 
         # Run extract_batch.py in subprocess
@@ -8399,6 +8431,7 @@ class HomePage(QWidget):
 
         class ExtractWorker(QThread):
             log_signal = pyqtSignal(str)
+            progress_signal = pyqtSignal(int, int, str, bool)  # current, total, title, is_failed
             finished_signal = pyqtSignal(bool, str)
 
             def __init__(self, file_path, model, concurrent):
@@ -8434,9 +8467,21 @@ class HomePage(QWidget):
                     )
 
                     # Read output line by line
+                    import re as _re
                     for line in process.stdout:
                         line = line.rstrip()
-                        if line:
+                        if not line:
+                            continue
+                        # 解析进度行：[PROGRESS:3/10:标题]
+                        m = _re.match(r'\[PROGRESS:(\d+)/(\d+):(.*)\]', line)
+                        if m:
+                            cur, tot, title = int(m.group(1)), int(m.group(2)), m.group(3)
+                            self.progress_signal.emit(cur, tot, title, False)
+                        elif _re.match(r'\[DONE:success\]', line):
+                            self.progress_signal.emit(-1, -1, "", False)
+                        elif _re.match(r'\[DONE:failed\]', line):
+                            self.progress_signal.emit(-1, -1, "", True)
+                        else:
                             self.log_signal.emit(line)
 
                     process.wait()
@@ -8454,8 +8499,26 @@ class HomePage(QWidget):
 
         self.new_extract_worker = ExtractWorker(file_path, model, concurrent)
         self.new_extract_worker.log_signal.connect(self._new_extract_log)
+        self.new_extract_worker.progress_signal.connect(self._on_new_extract_progress)
         self.new_extract_worker.finished_signal.connect(self._on_new_extract_finished)
         self.new_extract_worker.start()
+
+    def _on_new_extract_progress(self, current: int, total: int, title: str, is_failed: bool):
+        """Update progress bar"""
+        if current == -1:
+            # DONE signal: update counts only
+            if is_failed:
+                self._new_extract_failed_count += 1
+            else:
+                self._new_extract_success_count += 1
+            completed = self._new_extract_success_count + self._new_extract_failed_count
+            self.new_extract_progress_bar.setFormat(
+                f"已完成：{self._new_extract_success_count}/{self.new_extract_progress_bar.maximum()}  失败：{self._new_extract_failed_count}"
+            )
+            self.new_extract_progress_bar.setValue(completed)
+        else:
+            self.new_extract_progress_bar.setMaximum(total)
+            self.new_extract_current_label.setText(f"第 {current}/{total} 条 - 当前：{title}")
 
     def _new_extract_log(self, message: str):
         """Add log message"""

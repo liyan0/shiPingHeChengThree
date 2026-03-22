@@ -85,3 +85,11 @@ input/
 
 # 开发文档
 docs/
+
+# 二进制工具（用户自行安装ffmpeg）
+bin/
+
+# 测试文件
+test_*
+error_log.txt
+subtitle_preview_*.png

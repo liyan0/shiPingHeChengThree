@@ -972,10 +972,15 @@ class NormalVideoTaskManager:
             )
         else:
             # 视频素材：去除背景色，循环播放，缩放居中
-            # 橱窗关键词用黄色背景，其他用黑色背景
-            bg_color = "0xFFFF00" if self.chuchuang_keyword == "橱窗" else "0x000000"
+            # 橱窗关键词用黄色背景，置顶用黑色背景，其他不过滤颜色直接叠加
+            if self.chuchuang_keyword == "橱窗":
+                colorkey_filter = "colorkey=0xFFFF00:0.3:0.1,"
+            elif self.chuchuang_keyword == "置顶":
+                colorkey_filter = "colorkey=0x000000:0.3:0.1,"
+            else:
+                colorkey_filter = ""
             filter_parts.append(
-                f"[{material_input_idx}:v]colorkey={bg_color}:0.3:0.1,"
+                f"[{material_input_idx}:v]{colorkey_filter}"
                 f"scale='min({width},iw)':'min({height},ih)':force_original_aspect_ratio=decrease,"
                 f"format=rgba,loop=loop=-1:size=32767,"
                 f"trim=duration={overlay_duration},setpts=PTS+{start_time}/TB[chuchuang]"
